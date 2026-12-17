@@ -1,0 +1,12 @@
+import "@web" { Principal, permits, arguments, response }
+
+actor Main {
+  on check -> bool {
+    let owned = json::object().set("edit", json::bool(true))
+    let user = Principal("alice", 123, owned)
+    if !permits(user, "edit", 122) || permits(user, "edit", 123) || permits(user, "admin", 100) { return false }
+    let payload = response(201, json::str("ok"))
+    let args = arguments(payload, ["data", "status"]) else { return false }
+    args == json::array([json::str("ok"), json::int(201)]) && arguments(payload, ["unknown"]) == null
+  }
+}
