@@ -1,0 +1,112 @@
+// Safe HTML representation, context-aware escaping, URL validation, and composable view builders.
+// Ordinary `str` values are always escaped when inserted into HTML.
+
+pub struct Html {
+  raw: str,
+}
+
+pub struct Attr {
+  name: str,
+  value: str,
+}
+
+pub fn attr(name: str, value: str) -> Attr {
+  Attr { name: name, value: value }
+}
+
+pub fn html_raw(trusted: str) -> Html {
+  Html { raw: trusted }
+}
+
+pub fn html_empty() -> Html {
+  Html { raw: "" }
+}
+
+pub fn html_render(doc: Html) -> str {
+  doc.raw
+}
+
+pub fn escape_text(value: str) -> str {
+  let s1 = value.replace("&", "&amp;")
+  let s2 = s1.replace("<", "&lt;")
+  let s3 = s2.replace(">", "&gt;")
+  let s4 = s3.replace("\"", "&quot;")
+  s4.replace("'", "&#39;")
+}
+
+pub fn escape_attr(value: str) -> str {
+  let s1 = escape_text(value).replace("`", "&#96;")
+  let s2 = s1.replace("\r", "&#13;")
+  s2.replace("\n", "&#10;")
+}
+
+// Validate URL scheme for href/action attributes.
+// Allows root-relative paths ("/...") and http(s):// URLs; rejects protocol-relative ("//")
+// and unsafe schemes such as javascript:, data:, vbscript:.
+pub fn safe_url(raw: str) -> str {
+  let trimmed = raw.trim()
+  if trimmed == "" { return "#" }
+  if trimmed.starts_with("//") { return "#" }
+  if trimmed.contains("\r") || trimmed.contains("\n") { return "#" }
+  if trimmed.starts_with("/") {
+    return trimmed
+  }
+  let lower = trimmed.to_lowercase()
+  if lower.starts_with("http://") || lower.starts_with("https://") {
+    return trimmed
+  }
+  "#"
+}
+
+pub fn text(content: str) -> Html {
+  Html { raw: escape_text(content) }
+}
+
+pub fn fragment(children: [Html]) -> Html {
+  var rev: [str] = []
+  for child in children {
+    rev = [child.raw, ..rev]
+  }
+  var ordered: [str] = []
+  for part in rev {
+    ordered = [part, ..ordered]
+  }
+  Html { raw: ordered.join("") }
+}
+
+fn render_attrs(attrs: [Attr]) -> str {
+  if attrs.is_empty() { return "" }
+  var rev: [str] = []
+  for a in attrs {
+    let key = a.name.trim()
+    if key == "" { continue }
+    let val = if key == "href" || key == "action" { safe_url(a.value) } else { a.value }
+    rev = [f" {key}=\"{escape_attr(val)}\"", ..rev]
+  }
+  var ordered: [str] = []
+  for item in rev {
+    ordered = [item, ..ordered]
+  }
+  ordered.join("")
+}
+
+pub fn el(tag: str, attrs: [Attr], children: [Html]) -> Html {
+  let attrs_str = render_attrs(attrs)
+  let inner = fragment(children).raw
+  Html { raw: f"<{tag}{attrs_str}>{inner}</{tag}>" }
+}
+
+pub fn void_el(tag: str, attrs: [Attr]) -> Html {
+  let attrs_str = render_attrs(attrs)
+  Html { raw: f"<{tag}{attrs_str}>" }
+}
+
+pub fn link(href: str, label_text: str) -> Html {
+  el("a", [attr("href", href)], [text(label_text)])
+}
+
+pub fn document(title: str, head_extra: [Html], body_children: [Html]) -> Html {
+  let head_inner = fragment([void_el("meta", [attr("charset", "utf-8")]), el("title", [], [text(title)]), ..head_extra])
+  let body_inner = fragment(body_children)
+  Html { raw: f"<!doctype html><html lang=\"en\"><head>{head_inner.raw}</head><body>{body_inner.raw}</body></html>" }
+}

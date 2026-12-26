@@ -1,0 +1,61 @@
+// LiveView component-level patch protocol (replace, append, remove, reset)
+// and declared browser event parsing.
+
+pub import "./html" { Html }
+import "./html" { html_render }
+
+pub enum PatchOp {
+  Replace,
+  Append,
+  Remove,
+  Reset,
+}
+
+pub struct LiveEvent {
+  name: str,
+  params: json,
+}
+
+pub fn op_name(op: PatchOp) -> str {
+  match op {
+    PatchOp::Replace => "replace",
+    PatchOp::Append => "append",
+    PatchOp::Remove => "remove",
+    PatchOp::Reset => "reset",
+  }
+}
+
+pub fn encode_patch(op: PatchOp, target: str, version: int, content: Html) -> str {
+  let o1 = json::object().set("op", json::str(op_name(op)))
+  let o2 = o1.set("target", json::str(target))
+  let o3 = o2.set("version", json::int(version))
+  o3.set("html", json::str(html_render(content))).render()
+}
+
+pub fn encode_patch_with_meta(op: PatchOp, target: str, version: int, content: Html, meta: json) -> str {
+  let o1 = json::object().set("op", json::str(op_name(op)))
+  let o2 = o1.set("target", json::str(target))
+  let o3 = o2.set("version", json::int(version))
+  let o4 = o3.set("html", json::str(html_render(content)))
+  o4.set("meta", meta).render()
+}
+
+pub fn encode_remove(target: str, version: int) -> str {
+  let o1 = json::object().set("op", json::str("remove"))
+  let o2 = o1.set("target", json::str(target))
+  o2.set("version", json::int(version)).render()
+}
+
+pub fn parse_event(raw_json: str) -> LiveEvent? {
+  let parsed = json::parse(raw_json) else { return null }
+  if parsed.kind() != 6 { return null }
+  let ev_val = parsed.get("event") else { return null }
+  let name = ev_val.as_str() else { return null }
+  if name.trim() == "" { return null }
+  let params = if let p = parsed.get("params") {
+    if p.kind() == 6 { p } else { parsed }
+  } else {
+    parsed
+  }
+  LiveEvent { name: name, params: params }
+}

@@ -1,0 +1,167 @@
+// RFC 6455 WebSocket handshake (SHA-1 + Base64) and frame codec in pure Wings.
+
+pub const MAX_WS_PAYLOAD = 8192
+const MASK32 = 4294967295
+
+fn rotl32(x: int, bits: int) -> int {
+  let v = x & MASK32
+  ((v << bits) | (v >> (32 - bits))) & MASK32
+}
+
+fn read_u32be(data: bytes, off: int) -> int {
+  ((data.at(off) << 24) | (data.at(off + 1) << 16) | (data.at(off + 2) << 8) | data.at(off + 3)) & MASK32
+}
+
+fn write_u32be(buf: bytes, off: int, val: int) -> bytes {
+  let v = val & MASK32
+  let b0 = buf.set(off, (v >> 24) & 255)
+  let b1 = b0.set(off + 1, (v >> 16) & 255)
+  let b2 = b1.set(off + 2, (v >> 8) & 255)
+  b2.set(off + 3, v & 255)
+}
+
+pub fn sha1(input: bytes) -> bytes {
+  let msg_len = input.len()
+  let bit_len = msg_len * 8
+  let rem = (msg_len + 9) % 64
+  let pad_zeros = if rem == 0 { 0 } else { 64 - rem }
+  let padded = input + <<128:u8>> + bytes::fill(pad_zeros, 0) + <<bit_len:i64be>>
+
+  var h0 = 1732584193
+  var h1 = 4023233417
+  var h2 = 2562383102
+  var h3 = 271733878
+  var h4 = 3285377520
+
+  var offset = 0
+  while offset < padded.len() {
+    var w = bytes::fill(320, 0)
+    var i = 0
+    while i < 16 {
+      let word = read_u32be(padded, offset + i * 4)
+      w = write_u32be(w, i * 4, word)
+      i += 1
+    }
+    while i < 80 {
+      let x = read_u32be(w, (i - 3) * 4) ^ read_u32be(w, (i - 8) * 4) ^ read_u32be(w, (i - 14) * 4) ^ read_u32be(w, (i - 16) * 4)
+      w = write_u32be(w, i * 4, rotl32(x, 1))
+      i += 1
+    }
+
+    var a = h0
+    var b = h1
+    var c = h2
+    var d = h3
+    var e = h4
+
+    var t = 0
+    while t < 80 {
+      var f = 0
+      var k = 0
+      if t < 20 {
+        f = ((b & c) | ((b ^ MASK32) & d)) & MASK32
+        k = 1518500249
+      } else if t < 40 {
+        f = (b ^ c ^ d) & MASK32
+        k = 1859775393
+      } else if t < 60 {
+        f = ((b & c) | (b & d) | (c & d)) & MASK32
+        k = 2400959708
+      } else {
+        f = (b ^ c ^ d) & MASK32
+        k = 3395469782
+      }
+      let wt = read_u32be(w, t * 4)
+      let temp = (rotl32(a, 5) + f + e + k + wt) & MASK32
+      e = d
+      d = c
+      c = rotl32(b, 30)
+      b = a
+      a = temp
+      t += 1
+    }
+
+    h0 = (h0 + a) & MASK32
+    h1 = (h1 + b) & MASK32
+    h2 = (h2 + c) & MASK32
+    h3 = (h3 + d) & MASK32
+    h4 = (h4 + e) & MASK32
+    offset += 64
+  }
+
+  var digest = bytes::fill(20, 0)
+  digest = write_u32be(digest, 0, h0)
+  digest = write_u32be(digest, 4, h1)
+  digest = write_u32be(digest, 8, h2)
+  digest = write_u32be(digest, 12, h3)
+  digest = write_u32be(digest, 16, h4)
+  digest
+}
+
+pub fn accept_key(client_key: str) -> str {
+  let combined = client_key.trim() + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+  sha1(combined.bytes()).to_base64()
+}
+
+pub fn encode_frame(opcode: int, payload: bytes) -> bytes {
+  let b0 = 128 | (opcode & 15)
+  let n = payload.len()
+  if n < 126 {
+    <<b0:u8, n:u8, payload:bytes>>
+  } else {
+    <<b0:u8, 126:u8, n:u16be, payload:bytes>>
+  }
+}
+
+pub fn encode_text(text: str) -> bytes => encode_frame(1, text.bytes())
+pub fn encode_pong(payload: bytes) -> bytes => encode_frame(10, payload)
+pub fn encode_close() -> bytes => <<136:u8, 0:u8>>
+
+pub fn unmask_payload(frame: bytes, mask_off: int, plen: int) -> bytes {
+  var out = bytes::fill(plen, 0)
+  var i = 0
+  while i < plen {
+    let m = frame.at(mask_off + (i & 3))
+    let b = frame.at(mask_off + 4 + i) ^ m
+    out = out.set(i, b)
+    i += 1
+  }
+  out
+}
+
+pub enum DecodeResult {
+  Incomplete,
+  Frame(int, bytes, int),
+  ProtocolError,
+}
+
+pub fn decode_client_frame(buf: bytes, offset: int) -> DecodeResult {
+  if offset + 2 > buf.len() { return DecodeResult::Incomplete }
+  let b0 = buf.at(offset)
+  let b1 = buf.at(offset + 1)
+  let fin = (b0 & 128) != 0
+  let rsv = b0 & 112
+  let opcode = b0 & 15
+  let masked = (b1 & 128) != 0
+  let plen_code = b1 & 127
+  if !fin || rsv != 0 || !masked {
+    return DecodeResult::ProtocolError
+  }
+  var hdr_len = 2
+  var plen = plen_code
+  if plen_code == 126 {
+    if offset + 4 > buf.len() { return DecodeResult::Incomplete }
+    plen = buf.at(offset + 2) * 256 + buf.at(offset + 3)
+    hdr_len = 4
+  } else if plen_code == 127 {
+    return DecodeResult::ProtocolError
+  }
+  if plen > MAX_WS_PAYLOAD { return DecodeResult::ProtocolError }
+  if (opcode == 8 || opcode == 9 || opcode == 10) && plen > 125 {
+    return DecodeResult::ProtocolError
+  }
+  let frame_len = hdr_len + 4 + plen
+  if offset + frame_len > buf.len() { return DecodeResult::Incomplete }
+  let payload = unmask_payload(buf, offset + hdr_len, plen)
+  DecodeResult::Frame(opcode, payload, offset + frame_len)
+}

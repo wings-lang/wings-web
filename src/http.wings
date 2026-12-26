@@ -1,0 +1,265 @@
+// Server-side HTTP/1.1 protocol: bounded incremental request parsing, routing helpers,
+// form/query/cookie decoding, and response builders for HTML, redirects, SSE, and WebSocket.
+
+pub const MAX_HEADER_BYTES = 8192
+pub const MAX_BODY_BYTES = 4096
+pub const MAX_HEADER_COUNT = 64
+
+pub struct HttpRequest {
+  method: str,
+  path: str,
+  query: str,
+  version: str,
+  headers: map<str, str>,
+  body: bytes,
+}
+
+pub enum ParseResult {
+  NeedMore,
+  Ready(HttpRequest),
+  Error(int, str),
+}
+
+pub fn decode_form_component(raw: str) -> str {
+  let spaced = raw.replace("+", " ")
+  let decoded = bytes::url_decode(spaced) else { return spaced }
+  decoded.try_to_str() ?? spaced
+}
+
+pub fn parse_form(raw: str) -> map<str, str> {
+  var out: map<str, str> = #{}
+  if raw == "" { return out }
+  let pairs = raw.split("&")
+  for pair in pairs {
+    if pair == "" { continue }
+    if let eq = pair.index_of("=") {
+      let k = decode_form_component(pair[0..eq])
+      let v = decode_form_component(pair[eq + 1..pair.len()])
+      out = out.set(k, v)
+    } else {
+      let k = decode_form_component(pair)
+      out = out.set(k, "")
+    }
+  }
+  out
+}
+
+pub fn parse_cookies(header_val: str) -> map<str, str> {
+  var out: map<str, str> = #{}
+  if header_val == "" { return out }
+  let parts = header_val.split(";")
+  for part in parts {
+    let item = part.trim()
+    if item == "" { continue }
+    if let eq = item.index_of("=") {
+      let k = item[0..eq].trim()
+      let v = item[eq + 1..item.len()].trim()
+      if k != "" { out = out.set(k, v) }
+    }
+  }
+  out
+}
+
+pub fn header_contains_token(value: str, token: str) -> bool {
+  let needle = token.to_lowercase()
+  let parts = value.to_lowercase().split(",")
+  for part in parts {
+    if part.trim() == needle { return true }
+  }
+  false
+}
+
+pub fn is_htmx_request(req: HttpRequest) -> bool {
+  let hx = req.headers.get("hx-request") ?? ""
+  hx.trim().to_lowercase() == "true"
+}
+
+pub fn path_segments(path: str) -> [str] {
+  let trimmed = if path.starts_with("/") { path[1..path.len()] } else { path }
+  if trimmed == "" { return [] }
+  let parts = trimmed.split("/")
+  var rev: [str] = []
+  for seg in parts {
+    if seg != "" { rev = [seg, ..rev] }
+  }
+  var ordered: [str] = []
+  for seg in rev {
+    ordered = [seg, ..ordered]
+  }
+  ordered
+}
+
+pub fn parse_http_request(buf: bytes) -> ParseResult {
+  let sep = buf.index_of(b"\r\n\r\n")
+  let header_end = match sep {
+    null => {
+      if buf.len() > MAX_HEADER_BYTES {
+        return ParseResult::Error(431, "Request Header Fields Too Large")
+      }
+      return ParseResult::NeedMore
+    }
+    idx => idx
+  }
+  if header_end > MAX_HEADER_BYTES {
+    return ParseResult::Error(431, "Request Header Fields Too Large")
+  }
+  let header_bytes = buf[0..header_end]
+  let header_text = header_bytes.try_to_str() else {
+    return ParseResult::Error(400, "Invalid UTF-8 in headers")
+  }
+  let lines = header_text.split("\r\n")
+  if lines.is_empty() {
+    return ParseResult::Error(400, "Empty request")
+  }
+
+  var first_line = ""
+  var idx = 0
+  var headers: map<str, str> = #{}
+  var has_content_length = false
+  var content_length = 0
+
+  for line in lines {
+    if idx == 0 {
+      first_line = line
+    } else {
+      if idx > MAX_HEADER_COUNT {
+        return ParseResult::Error(431, "Too Many Headers")
+      }
+      let colon = line.index_of(":") else {
+        return ParseResult::Error(400, "Malformed header line")
+      }
+      let name = line[0..colon].trim().to_lowercase()
+      let val = line[colon + 1..line.len()].trim()
+      if name == "" || name.contains(" ") || name.contains("\t") {
+        return ParseResult::Error(400, "Invalid header name")
+      }
+      if name == "transfer-encoding" {
+        return ParseResult::Error(501, "Transfer-Encoding not supported")
+      }
+      if name == "content-length" {
+        let parsed_len = int::parse(val) else {
+          return ParseResult::Error(400, "Invalid Content-Length")
+        }
+        if parsed_len < 0 {
+          return ParseResult::Error(400, "Negative Content-Length")
+        }
+        if has_content_length && parsed_len != content_length {
+          return ParseResult::Error(400, "Conflicting Content-Length")
+        }
+        has_content_length = true
+        content_length = parsed_len
+      }
+      if name == "cookie" {
+        if let prev = headers.get("cookie") {
+          headers = headers.set("cookie", prev + "; " + val)
+        } else {
+          headers = headers.set("cookie", val)
+        }
+      } else {
+        headers = headers.set(name, val)
+      }
+    }
+    idx += 1
+  }
+
+  let req_parts = first_line.split(" ")
+  if req_parts.len() != 3 {
+    return ParseResult::Error(400, "Malformed request line")
+  }
+  var method = ""
+  var target = ""
+  var version = ""
+  var p = 0
+  for part in req_parts {
+    if p == 0 { method = part }
+    else if p == 1 { target = part }
+    else if p == 2 { version = part }
+    p += 1
+  }
+  if version != "HTTP/1.1" && version != "HTTP/1.0" {
+    return ParseResult::Error(505, "HTTP Version Not Supported")
+  }
+  if !target.starts_with("/") {
+    return ParseResult::Error(400, "Invalid request target")
+  }
+  if content_length > MAX_BODY_BYTES {
+    return ParseResult::Error(413, "Payload Too Large")
+  }
+  let body_start = header_end + 4
+  if buf.len() < body_start + content_length {
+    return ParseResult::NeedMore
+  }
+  let body = if content_length == 0 { b"" } else { buf[body_start..body_start + content_length] }
+
+  var path = target
+  var query = ""
+  if let qpos = target.index_of("?") {
+    path = target[0..qpos]
+    query = target[qpos + 1..target.len()]
+  }
+
+  ParseResult::Ready(HttpRequest {
+    method: method,
+    path: path,
+    query: query,
+    version: version,
+    headers: headers,
+    body: body,
+  })
+}
+
+pub fn status_reason(code: int) -> str {
+  match code {
+    101 => "Switching Protocols",
+    200 => "OK",
+    303 => "See Other",
+    400 => "Bad Request",
+    401 => "Unauthorized",
+    403 => "Forbidden",
+    404 => "Not Found",
+    405 => "Method Not Allowed",
+    408 => "Request Timeout",
+    413 => "Payload Too Large",
+    431 => "Request Header Fields Too Large",
+    500 => "Internal Server Error",
+    501 => "Not Implemented",
+    503 => "Service Unavailable",
+    504 => "Gateway Timeout",
+    505 => "HTTP Version Not Supported",
+    _ => "Error",
+  }
+}
+
+pub fn html_response(status: int, html: str, extra_headers: str) -> bytes {
+  let body = html.bytes()
+  let reason = status_reason(status)
+  let head = f"HTTP/1.1 {status} {reason}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n{extra_headers}Content-Length: {body.len()}\r\nConnection: close\r\n\r\n"
+  head.bytes() + body
+}
+
+pub fn text_response(status: int, text: str) -> bytes {
+  let body = text.bytes()
+  let reason = status_reason(status)
+  let head = f"HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {body.len()}\r\nConnection: close\r\n\r\n"
+  head.bytes() + body
+}
+
+pub fn js_response(status: int, script: str) -> bytes {
+  let body = script.bytes()
+  let reason = status_reason(status)
+  let head = f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/javascript; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {body.len()}\r\nConnection: close\r\n\r\n"
+  head.bytes() + body
+}
+
+pub fn redirect_303(location: str, extra_headers: str) -> bytes {
+  let head = f"HTTP/1.1 303 See Other\r\nLocation: {location}\r\nCache-Control: no-store\r\n{extra_headers}Content-Length: 0\r\nConnection: close\r\n\r\n"
+  head.bytes()
+}
+
+pub fn sse_headers() -> bytes {
+  b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n"
+}
+
+pub fn ws_upgrade_response(accept_key: str) -> bytes {
+  f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept_key}\r\n\r\n".bytes()
+}
