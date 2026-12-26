@@ -1,7 +1,7 @@
 import "@web" { Principal, permits, arguments, response }
 
 actor Main {
-  on check -> bool {
+  pub on check -> bool {
     let owned = json::object().set("edit", json::bool(true))
     let user = Principal("alice", 123, owned)
     if !permits(user, "edit", 122) || permits(user, "edit", 123) || permits(user, "admin", 100) { return false }

@@ -1,6 +1,6 @@
 # Wings HTTP API
 
-Run `wings check`, then `wings run -- --http 127.0.0.1:8080` with `wings-vm` installed beside `wings`.
+Run `wings check`, then `wings run -- --rpc add --http 127.0.0.1:8080` with `wings-runtime` installed beside `wings`.
 
 From another terminal:
 
