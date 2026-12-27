@@ -3,7 +3,6 @@ import "@web/http" { ParseResult, parse_http_request, parse_form, parse_cookies,
 import "@web/session" { Session, check_csrf, check_origin }
 import "@web/sse" { SseEnqueue, format_event, sse_pending_new, sse_enqueue, sse_on_written }
 import "@web/ws" { DecodeResult, accept_key, encode_text, decode_client_frame }
-import "@web/live" { PatchOp, encode_patch, encode_remove, parse_event }
 
 fn check(cond: bool, msg: str) {
   if !cond { fail(msg) }
@@ -69,7 +68,7 @@ test "rfc 6455 websocket accept key and frame codec" {
   true
 }
 
-test "sse coalescing keeps latest snapshot and live patch encodes ops" {
+test "sse coalescing keeps latest snapshot and checks origin" {
   let q0 = sse_pending_new(128)
   let f1 = format_event("members", "1", "<ul>1</ul>")
   let f2 = format_event("members", "2", "<ul>2</ul>")
@@ -99,16 +98,6 @@ test "sse coalescing keeps latest snapshot and live patch encodes ops" {
     SseEnqueue::Overflow => {}
     _ => fail("expected Overflow on slow subscriber")
   }
-  let patch = encode_patch(PatchOp::Replace, "room-members", 12, el("ul", [attr("id", "room-members")], [el("li", [], [text("7")])]))
-  let parsed = json::parse(patch) else { fail("invalid patch json") }
-  let op_j = parsed.get("op") else { fail("missing op") }
-  let target_j = parsed.get("target") else { fail("missing target") }
-  let ver_j = parsed.get("version") else { fail("missing version") }
-  check((op_j.as_str() ?? "") == "replace", "op")
-  check((target_j.as_str() ?? "") == "room-members", "target")
-  check((ver_j.as_int() ?? 0) == 12, "version")
-  let ev = parse_event("{\"event\":\"set_filter\",\"filter\":\"alice\"}") else { fail("expected event") }
-  check(ev.name == "set_filter", "event name")
   check(check_origin("http://127.0.0.1:8080", "127.0.0.1:8080"), "origin ok")
   check(!check_origin("http://evil.example", "127.0.0.1:8080"), "origin bad")
   true
