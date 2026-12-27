@@ -7,7 +7,8 @@ on:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - name: Checkout wings-web
         uses: actions/checkout@v4
@@ -20,22 +21,15 @@ jobs:
           repository: wings-lang/wings
           path: wings
 
-      - name: Install LLVM 20
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y llvm-20-dev libpolly-20-dev libzstd-dev
-          echo "LLVM_SYS_201_PREFIX=/usr/lib/llvm-20" >> "$GITHUB_ENV"
+      - name: Install LLVM 23
+        working-directory: wings
+        run: ./scripts/install_llvm.sh
 
-      - name: Cache Cargo
-        uses: actions/cache@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            wings/target/
-          key: ${{ runner.os }}-wings-web-cargo-${{ hashFiles('wings/Cargo.lock') }}
+          workspaces: wings
 
       - name: Build Wings compiler and runtime
         working-directory: wings
