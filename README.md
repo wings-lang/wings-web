@@ -1,6 +1,6 @@
 # wings-web 0.0.2
 
-Wings library for server-side web applications across full-page SSR (Mode B), htmx/SSE fragments (Mode B+), and stateful LiveViews (Mode C).
+Wings library for HTTP, full-page SSR, htmx/SSE fragments and WebSocket transport. Stateful UI lives in the separate `wings-live` package, which depends on this library, not the reverse.
 
 ## Exports
 
@@ -10,8 +10,7 @@ Wings library for server-side web applications across full-page SSR (Mode B), ht
 - `@web/session` (`src/session.wings`): independent `SessionStore` actor, `check_csrf`, `check_origin`, `session_cookie_header`.
 - `@web/sse` (`src/sse.wings`): `format_event`, `comment_frame`, and bounded single-slot latest-snapshot coalescing (`SsePending`, `sse_enqueue`, `sse_on_written`).
 - `@web/ws` (`src/ws.wings`): pure Wings RFC 6455 handshake (`sha1`, `accept_key`) and masked/unmasked frame codec (`decode_client_frame`, `encode_text`, `encode_pong`, `encode_close`).
-- `@web/live` (`src/live.wings`): component-level patch encoding (`replace`, `append`, `remove`, `reset`) and declared browser event parsing (`parse_event`).
-- `client/wings-live.js`: lightweight browser client with SSE instance/version guards and LiveView patch/reconnect handling.
+- `client/sse.ts`: browser-side SSE snapshot updates with instance and version guards.
 
 ## HTTP starter
 
@@ -23,5 +22,4 @@ From this checkout run `wings init api --template ./templates/api`, then `wings 
 wings check .
 wings test examples/check/ssr_tests.wings
 echo '{"message":"check","args":[]}' | wings run examples/check
-node client/wings-live.test.mjs
 ```

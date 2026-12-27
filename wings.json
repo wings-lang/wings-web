@@ -9,7 +9,6 @@
     "html": "src/html.wings",
     "session": "src/session.wings",
     "sse": "src/sse.wings",
-    "ws": "src/ws.wings",
-    "live": "src/live.wings"
+    "ws": "src/ws.wings"
   }
 }
