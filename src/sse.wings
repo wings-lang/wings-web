@@ -1,0 +1,57 @@
+// Server-Sent Events (SSE) encoding and latest-snapshot coalescing buffer.
+
+pub const DEFAULT_MAX_SSE_PENDING_BYTES = 16384
+
+pub fn format_event(event_name: str, id_val: str, data: str) -> bytes {
+  let clean = data.replace("\r", "").replace("\n", " ")
+  var out = ""
+  if id_val != "" { out = f"{out}id: {id_val}\n" }
+  if event_name != "" { out = f"{out}event: {event_name}\n" }
+  f"{out}data: {clean}\n\n".bytes()
+}
+
+pub fn comment_frame(text: str) -> bytes {
+  let clean = text.replace("\r", "").replace("\n", " ")
+  f": {clean}\n\n".bytes()
+}
+
+// Bounded single-slot latest-snapshot queue for slow SSE subscribers.
+// Only the latest pending snapshot is retained; exceeding `max_bytes` signals eviction.
+pub struct SsePending {
+  inflight: bytes,
+  latest: bytes,
+  max_bytes: int,
+}
+
+pub enum SseEnqueue {
+  SendNow(SsePending, bytes),
+  Coalesced(SsePending),
+  Overflow,
+}
+
+pub fn sse_pending_new(max_bytes: int) -> SsePending {
+  let limit = if max_bytes <= 0 { DEFAULT_MAX_SSE_PENDING_BYTES } else { max_bytes }
+  SsePending { inflight: b"", latest: b"", max_bytes: limit }
+}
+
+pub fn sse_enqueue(q: SsePending, frame: bytes) -> SseEnqueue {
+  if frame.len() > q.max_bytes { return SseEnqueue::Overflow }
+  if q.inflight.len() == 0 {
+    let next = SsePending { inflight: frame, latest: b"", max_bytes: q.max_bytes }
+    return SseEnqueue::SendNow(next, frame)
+  }
+  if q.inflight.len() + frame.len() > q.max_bytes {
+    return SseEnqueue::Overflow
+  }
+  // Coalesce: keep only the latest pending snapshot.
+  SseEnqueue::Coalesced(SsePending { inflight: q.inflight, latest: frame, max_bytes: q.max_bytes })
+}
+
+pub fn sse_on_written(q: SsePending) -> SseEnqueue {
+  if q.latest.len() == 0 {
+    return SseEnqueue::Coalesced(SsePending { inflight: b"", latest: b"", max_bytes: q.max_bytes })
+  }
+  let next_frame = q.latest
+  let next = SsePending { inflight: next_frame, latest: b"", max_bytes: q.max_bytes }
+  SseEnqueue::SendNow(next, next_frame)
+}

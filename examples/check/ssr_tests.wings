@@ -1,0 +1,115 @@
+import "@web/html" { Html, attr, text, el, link, document, html_render, escape_text, escape_attr, safe_url }
+import "@web/http" { ParseResult, parse_http_request, parse_form, parse_cookies, header_contains_token, path_segments }
+import "@web/session" { Session, check_csrf, check_origin }
+import "@web/sse" { SseEnqueue, format_event, sse_pending_new, sse_enqueue, sse_on_written }
+import "@web/ws" { DecodeResult, accept_key, encode_text, decode_client_frame }
+import "@web/live" { PatchOp, encode_patch, encode_remove, parse_event }
+
+fn check(cond: bool, msg: str) {
+  if !cond { fail(msg) }
+}
+
+test "html escapes text, attributes and validates urls" {
+  check(escape_text("<script>alert('x')</script>") == "&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;", "escape_text")
+  check(escape_attr("a\"`\nb") == "a&quot;&#96;&#10;b", "escape_attr")
+  check(safe_url("/rooms/42") == "/rooms/42", "safe_url rel")
+  check(safe_url("https://example.com/a") == "https://example.com/a", "safe_url https")
+  check(safe_url("javascript:alert(1)") == "#", "safe_url js")
+  check(safe_url("//evil.example/x") == "#", "safe_url proto-rel")
+  let doc = html_render(el("div", [attr("id", "box")], [text("<b>hi</b>"), link("javascript:bad()", "click")]))
+  check(doc == "<div id=\"box\">&lt;b&gt;hi&lt;/b&gt;<a href=\"#\">click</a></div>", "div render")
+  true
+}
+
+test "http parser handles split chunks, limits and rejects transfer-encoding" {
+  let part1 = b"POST /rooms/42/join?x=1 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Length: 19\r\n\r\ncsrf="
+  match parse_http_request(part1) {
+    ParseResult::NeedMore => {}
+    _ => fail("expected NeedMore")
+  }
+  let full = part1 + b"tok&name=a%20b"
+  match parse_http_request(full) {
+    ParseResult::Ready(req) => {
+      check(req.method == "POST", "method")
+      check(req.path == "/rooms/42/join", "path")
+      check(req.query == "x=1", "query")
+      let form = parse_form(req.body.try_to_str() ?? "")
+      check((form.get("csrf") ?? "") == "tok", "csrf")
+      check((form.get("name") ?? "") == "a b", "name")
+    }
+    _ => fail("expected Ready")
+  }
+  let chunked = b"POST /rooms/42/join HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+  match parse_http_request(chunked) {
+    ParseResult::Error(code, _) => check(code == 501, "501")
+    _ => fail("expected 501")
+  }
+  let cookies = parse_cookies("a=1; sid=s-42; theme=dark")
+  check((cookies.get("sid") ?? "") == "s-42", "cookie")
+  check(header_contains_token("keep-alive, Upgrade", "upgrade"), "token")
+  check(path_segments("/rooms/42/join").len() == 3, "segments")
+  true
+}
+
+test "rfc 6455 websocket accept key and frame codec" {
+  // RFC 6455 section 4.2.2 test vector
+  check(accept_key("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "accept_key")
+  let srv = encode_text("hi")
+  check(srv.to_hex() == <<129:u8, 2:u8, 104:u8, 105:u8>>.to_hex(), "encode_text")
+  // Client masked frame for "Hi" with mask 0x37, 0xfa, 0x21, 0x3d
+  let masked = <<129:u8, 130:u8, 55:u8, 250:u8, 33:u8, 61:u8, 127:u8, 147:u8>>
+  match decode_client_frame(masked, 0) {
+    DecodeResult::Frame(op, payload, next_off) => {
+      check(op == 1, "op")
+      check((payload.try_to_str() ?? "") == "Hi", "payload")
+      check(next_off == 8, "next_off")
+    }
+    _ => fail("expected decoded WS frame")
+  }
+  true
+}
+
+test "sse coalescing keeps latest snapshot and live patch encodes ops" {
+  let q0 = sse_pending_new(128)
+  let f1 = format_event("members", "1", "<ul>1</ul>")
+  let f2 = format_event("members", "2", "<ul>2</ul>")
+  let f3 = format_event("members", "3", "<ul>3</ul>")
+  let q1 = match sse_enqueue(q0, f1) {
+    SseEnqueue::SendNow(q, sent) => { check(sent.to_hex() == f1.to_hex(), "f1"); q }
+    _ => fail("expected SendNow")
+  }
+  let q2 = match sse_enqueue(q1, f2) {
+    SseEnqueue::Coalesced(q) => q
+    _ => fail("expected Coalesced")
+  }
+  let q3 = match sse_enqueue(q2, f3) {
+    SseEnqueue::Coalesced(q) => q
+    _ => fail("expected Coalesced")
+  }
+  match sse_on_written(q3) {
+    SseEnqueue::SendNow(_, sent) => check(sent.to_hex() == f3.to_hex(), "f3")
+    _ => fail("expected latest f3")
+  }
+  let small = sse_pending_new(40)
+  let s1 = match sse_enqueue(small, f1) {
+    SseEnqueue::SendNow(q, _) => q
+    _ => fail("expected small SendNow")
+  }
+  match sse_enqueue(s1, f2) {
+    SseEnqueue::Overflow => {}
+    _ => fail("expected Overflow on slow subscriber")
+  }
+  let patch = encode_patch(PatchOp::Replace, "room-members", 12, el("ul", [attr("id", "room-members")], [el("li", [], [text("7")])]))
+  let parsed = json::parse(patch) else { fail("invalid patch json") }
+  let op_j = parsed.get("op") else { fail("missing op") }
+  let target_j = parsed.get("target") else { fail("missing target") }
+  let ver_j = parsed.get("version") else { fail("missing version") }
+  check((op_j.as_str() ?? "") == "replace", "op")
+  check((target_j.as_str() ?? "") == "room-members", "target")
+  check((ver_j.as_int() ?? 0) == 12, "version")
+  let ev = parse_event("{\"event\":\"set_filter\",\"filter\":\"alice\"}") else { fail("expected event") }
+  check(ev.name == "set_filter", "event name")
+  check(check_origin("http://127.0.0.1:8080", "127.0.0.1:8080"), "origin ok")
+  check(!check_origin("http://evil.example", "127.0.0.1:8080"), "origin bad")
+  true
+}

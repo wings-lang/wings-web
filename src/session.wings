@@ -1,0 +1,65 @@
+// Session layer (independent lifecycle from tabs/connections), CSRF and Origin checks.
+
+pub struct Session {
+  session_id: str,
+  user_id: int,
+  username: str,
+  csrf_token: str,
+  can_join: bool,
+  can_leave: bool,
+  expires_ms: int,
+}
+
+pub fn check_csrf(session: Session, submitted: str) -> bool {
+  submitted != "" && submitted == session.csrf_token
+}
+
+pub fn check_origin(origin: str, host: str) -> bool {
+  let o = origin.trim().to_lowercase()
+  let h = host.trim().to_lowercase()
+  if o == "" || h == "" { return false }
+  o == f"http://{h}" || o == f"https://{h}"
+}
+
+pub fn session_cookie_header(name: str, session_id: str, max_age_secs: int) -> str {
+  f"Set-Cookie: {name}={session_id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}\r\n"
+}
+
+pub actor SessionStore {
+  state sessions: map<str, Session> = #{}
+
+  pub on create(session_id: str, user_id: int, username: str, csrf_token: str, can_join: bool, can_leave: bool, ttl_ms: int) -> str {
+    if session_id == "" || user_id <= 0 || csrf_token == "" { return "invalid" }
+    let now_ms = hostcall("clock.now_ms", b"", 1s).i64_at(0)
+    let exp = if ttl_ms <= 0 { now_ms + 3600000 } else { now_ms + ttl_ms }
+    let name = if username.trim() == "" { f"user-{user_id}" } else { username }
+    sessions = sessions.set(session_id, Session {
+      session_id: session_id,
+      user_id: user_id,
+      username: name,
+      csrf_token: csrf_token,
+      can_join: can_join,
+      can_leave: can_leave,
+      expires_ms: exp,
+    })
+    session_id
+  }
+
+  pub on lookup(session_id: str) -> Session? {
+    let s = sessions.get(session_id) else { return null }
+    let now_ms = hostcall("clock.now_ms", b"", 1s).i64_at(0)
+    if now_ms >= s.expires_ms {
+      sessions = sessions.remove(session_id)
+      return null
+    }
+    s
+  }
+
+  pub on revoke(session_id: str) -> bool {
+    if !sessions.contains(session_id) { return false }
+    sessions = sessions.remove(session_id)
+    true
+  }
+
+  pub on count -> int => sessions.len()
+}

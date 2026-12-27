@@ -1,7 +1,15 @@
 {
   "name": "wings-web",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "kind": "lib",
   "wings": "0.0.6",
-  "entry": "src/lib.wings"
+  "entry": "src/lib.wings",
+  "exports": {
+    "http": "src/http.wings",
+    "html": "src/html.wings",
+    "session": "src/session.wings",
+    "sse": "src/sse.wings",
+    "ws": "src/ws.wings",
+    "live": "src/live.wings"
+  }
 }
