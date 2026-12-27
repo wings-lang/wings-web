@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout wings-web
+        uses: actions/checkout@v4
+        with:
+          path: wings-web
+
+      - name: Checkout wings
+        uses: actions/checkout@v4
+        with:
+          repository: wings-lang/wings
+          path: wings
+
+      - name: Install LLVM 23
+        working-directory: wings
+        run: ./scripts/install_llvm.sh
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wings
+
+      - name: Build Wings compiler and runtime
+        working-directory: wings
+        run: cargo build --release --locked -p wings-compiler -p wings-runtime --bins
+
+      - name: Check and test wings-web
+        working-directory: wings-web
+        run: |
+          export PATH="$GITHUB_WORKSPACE/wings/target/release:$PATH"
+          wings check .
+          wings test examples/check/ssr_tests.wings

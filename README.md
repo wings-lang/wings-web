@@ -9,7 +9,7 @@ Wings library for HTTP, full-page SSR, htmx/SSE fragments and WebSocket transpor
 - `@web/http` (`src/http.wings`): bounded incremental HTTP/1.1 request parser (`MAX_HEADER_BYTES = 8192`, `MAX_BODY_BYTES = 4096`, rejects `Transfer-Encoding`), form/cookie/path helpers, `is_htmx_request`, and response builders (`html_response`, `redirect_303`, `sse_headers`, `ws_upgrade_response`, `js_response`, `text_response`).
 - `@web/session` (`src/session.wings`): independent `SessionStore` actor, `check_csrf`, `check_origin`, `session_cookie_header`.
 - `@web/sse` (`src/sse.wings`): `format_event`, `comment_frame`, and bounded single-slot latest-snapshot coalescing (`SsePending`, `sse_enqueue`, `sse_on_written`).
-- `@web/ws` (`src/ws.wings`): pure Wings RFC 6455 handshake (`sha1`, `accept_key`) and masked/unmasked frame codec (`decode_client_frame`, `encode_text`, `encode_pong`, `encode_close`).
+- `@web/ws` (`src/ws.wings`): pure Wings RFC 6455 handshake (`sha1`, `accept_key`) and masked/unmasked frame codec (`decode_client_frame`, `decode_client_frame_raw` for fragmented frames and custom payload limits, `encode_frame_header`, `encode_text`, `encode_ping`, `encode_pong`, `encode_close`, including 64-bit extended payload lengths).
 - `client/sse.ts`: browser-side SSE snapshot updates with instance and version guards.
 
 ## HTTP starter
