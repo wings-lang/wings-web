@@ -2,7 +2,7 @@ import "@web/html" { Html, attr, text, el, link, document, html_render, escape_t
 import "@web/http" { ParseResult, parse_http_request, parse_form, parse_cookies, header_contains_token, path_segments }
 import "@web/session" { Session, check_csrf, check_origin }
 import "@web/sse" { SseEnqueue, format_event, sse_pending_new, sse_enqueue, sse_on_written }
-import "@web/ws" { DecodeResult, accept_key, encode_text, decode_client_frame }
+import "@web/ws" { DecodeResult, accept_key, encode_frame_header, encode_text, encode_ping, decode_client_frame, decode_client_frame_raw }
 
 fn check(cond: bool, msg: str) {
   if !cond { fail(msg) }
@@ -64,6 +64,25 @@ test "rfc 6455 websocket accept key and frame codec" {
       check(next_off == 8, "next_off")
     }
     _ => fail("expected decoded WS frame")
+  }
+  // Ping frame encoding
+  let ping = encode_ping(b"ok")
+  check(ping.to_hex() == <<137:u8, 2:u8, 111:u8, 107:u8>>.to_hex(), "encode_ping")
+  // Extended 64-bit length frame header encoding (>65535 bytes)
+  let big_hdr = encode_frame_header(1, 65536)
+  check(big_hdr.len() == 10 && big_hdr.at(0) == 129 && big_hdr.at(1) == 127 && big_hdr.at(7) == 1 && big_hdr.at(8) == 0 && big_hdr.at(9) == 0, "encode_64bit")
+  // Fragmented client frame (FIN=0, opcode=1) decoded via decode_client_frame_raw
+  let frag = <<1:u8, 130:u8, 55:u8, 250:u8, 33:u8, 61:u8, 127:u8, 147:u8>>
+  match decode_client_frame_raw(frag, 0, 1024) {
+    DecodeResult::Frame(tagged, payload, next_off) => {
+      check((tagged & 128) == 0 && (tagged & 15) == 1 && (payload.try_to_str() ?? "") == "Hi" && next_off == 8, "frag decode")
+    }
+    _ => fail("expected fragmented frame")
+  }
+  // Custom payload limit enforcement
+  match decode_client_frame_raw(masked, 0, 1) {
+    DecodeResult::ProtocolError => {}
+    _ => fail("expected payload limit error")
   }
   true
 }

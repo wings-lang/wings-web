@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout wings-web
+        uses: actions/checkout@v4
+        with:
+          path: wings-web
+
+      - name: Checkout wings
+        uses: actions/checkout@v4
+        with:
+          repository: wings-lang/wings
+          path: wings
+
+      - name: Install LLVM 20
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-20-dev libpolly-20-dev libzstd-dev
+          echo "LLVM_SYS_201_PREFIX=/usr/lib/llvm-20" >> "$GITHUB_ENV"
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            wings/target/
+          key: ${{ runner.os }}-wings-web-cargo-${{ hashFiles('wings/Cargo.lock') }}
+
+      - name: Build Wings compiler and runtime
+        working-directory: wings
+        run: cargo build --release --locked -p wings-compiler -p wings-runtime --bins
+
+      - name: Check and test wings-web
+        working-directory: wings-web
+        run: |
+          export PATH="$GITHUB_WORKSPACE/wings/target/release:$PATH"
+          wings check .
+          wings test examples/check/ssr_tests.wings

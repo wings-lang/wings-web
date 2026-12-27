@@ -103,17 +103,31 @@ pub fn accept_key(client_key: str) -> str {
   sha1(combined.bytes()).to_base64()
 }
 
+pub fn encode_frame_header(opcode: int, n: int) -> bytes {
+  let b0 = 128 | (opcode & 15)
+  if n < 126 {
+    <<b0:u8, n:u8>>
+  } else if n < 65536 {
+    <<b0:u8, 126:u8, n:u16be>>
+  } else {
+    <<b0:u8, 127:u8, n:i64be>>
+  }
+}
+
 pub fn encode_frame(opcode: int, payload: bytes) -> bytes {
   let b0 = 128 | (opcode & 15)
   let n = payload.len()
   if n < 126 {
     <<b0:u8, n:u8, payload:bytes>>
-  } else {
+  } else if n < 65536 {
     <<b0:u8, 126:u8, n:u16be, payload:bytes>>
+  } else {
+    <<b0:u8, 127:u8, n:i64be, payload:bytes>>
   }
 }
 
 pub fn encode_text(text: str) -> bytes => encode_frame(1, text.bytes())
+pub fn encode_ping(payload: bytes) -> bytes => encode_frame(9, payload)
 pub fn encode_pong(payload: bytes) -> bytes => encode_frame(10, payload)
 pub fn encode_close() -> bytes => <<136:u8, 0:u8>>
 
@@ -135,7 +149,7 @@ pub enum DecodeResult {
   ProtocolError,
 }
 
-pub fn decode_client_frame(buf: bytes, offset: int) -> DecodeResult {
+pub fn decode_client_frame_raw(buf: bytes, offset: int, max_payload: int) -> DecodeResult {
   if offset + 2 > buf.len() { return DecodeResult::Incomplete }
   let b0 = buf.at(offset)
   let b1 = buf.at(offset + 1)
@@ -144,7 +158,11 @@ pub fn decode_client_frame(buf: bytes, offset: int) -> DecodeResult {
   let opcode = b0 & 15
   let masked = (b1 & 128) != 0
   let plen_code = b1 & 127
-  if !fin || rsv != 0 || !masked {
+  if rsv != 0 || !masked {
+    return DecodeResult::ProtocolError
+  }
+  let is_control = opcode == 8 || opcode == 9 || opcode == 10
+  if is_control && !fin {
     return DecodeResult::ProtocolError
   }
   var hdr_len = 2
@@ -156,12 +174,23 @@ pub fn decode_client_frame(buf: bytes, offset: int) -> DecodeResult {
   } else if plen_code == 127 {
     return DecodeResult::ProtocolError
   }
-  if plen > MAX_WS_PAYLOAD { return DecodeResult::ProtocolError }
-  if (opcode == 8 || opcode == 9 || opcode == 10) && plen > 125 {
+  if plen > max_payload { return DecodeResult::ProtocolError }
+  if is_control && plen > 125 {
     return DecodeResult::ProtocolError
   }
   let frame_len = hdr_len + 4 + plen
   if offset + frame_len > buf.len() { return DecodeResult::Incomplete }
   let payload = unmask_payload(buf, offset + hdr_len, plen)
-  DecodeResult::Frame(opcode, payload, offset + frame_len)
+  let tagged_opcode = if fin { 128 | opcode } else { opcode }
+  DecodeResult::Frame(tagged_opcode, payload, offset + frame_len)
+}
+
+pub fn decode_client_frame(buf: bytes, offset: int) -> DecodeResult {
+  match decode_client_frame_raw(buf, offset, MAX_WS_PAYLOAD) {
+    DecodeResult::Incomplete => DecodeResult::Incomplete,
+    DecodeResult::ProtocolError => DecodeResult::ProtocolError,
+    DecodeResult::Frame(tagged, payload, next_off) => {
+      if (tagged & 128) == 0 { DecodeResult::ProtocolError } else { DecodeResult::Frame(tagged & 15, payload, next_off) }
+    }
+  }
 }
